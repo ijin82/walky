@@ -41,3 +41,14 @@ func EventsPath() (string, error) {
 	}
 	return filepath.Join(dir, "events.json"), nil
 }
+
+// KnownVolumesPath returns the path where the daemon caches UUID-to-label
+// mappings for previously attached drives so locked LUKS containers can still
+// be shown under their inner filesystem label.
+func KnownVolumesPath() (string, error) {
+	dir, err := Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "known_volumes.json"), nil
+}

@@ -186,4 +186,9 @@ func TestServiceOnPrivateBus(t *testing.T) {
 	if _, ok := settings["conflict"]; !ok {
 		t.Fatalf("GetSettings missing conflict: %v", settings)
 	}
+
+	var unmounted []daemon.UnmountedDrive
+	if err := obj.Call(Interface+".GetUnmountedDrives", 0).Store(&unmounted); err != nil {
+		t.Fatalf("GetUnmountedDrives: %v", err)
+	}
 }

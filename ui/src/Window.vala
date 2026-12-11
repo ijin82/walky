@@ -1,4 +1,12 @@
 namespace Walky {
+    public struct UnmountedDriveInfo {
+        public string device;
+        public string uuid;
+        public string label;
+        public bool encrypted;
+        public int64 size;
+    }
+
     /**
      * Main window: device state, progress and recent activity. The daemon owns
      * all synchronization; this window only observes and sends commands.
@@ -18,6 +26,10 @@ namespace Walky {
         private Gtk.Label progress_label;
         private Gtk.ListBox events_list;
         private Gtk.Button pause_button;
+        private Gtk.Button mount_button;
+        private Gtk.Button eject_button;
+        private GLib.Menu mount_menu_section;
+        private GLib.SimpleAction eject_action;
         private SettingsWindow? settings_window;
         private InitWindow? init_window;
         private RecoveryWindow? recovery_window;
@@ -29,6 +41,11 @@ namespace Walky {
         private bool manual_sync_pending = false;
         private bool manual_sync_done = false;
         private int64 manual_sync_gen = -1;
+        private bool has_attached_drive = false;
+        private bool is_syncing = false;
+        private bool mount_in_progress = false;
+        private string last_mount_menu_sig = "";
+        private UnmountedDriveInfo[] unmounted_drives = {};
 
         public Window (Gtk.Application app, Api api) {
             Object (
@@ -46,6 +63,9 @@ namespace Walky {
 
             api.status_updated.connect(on_status);
             api.events_updated.connect(on_events);
+            api.unmounted_drives_updated.connect(on_unmounted_drives);
+            api.mount_finished.connect(on_mount_finished);
+            api.mount_failed.connect(on_mount_failed);
             api.unavailable.connect(on_unavailable);
             api.verify_finished.connect(on_verify_finished);
             api.verify_failed.connect(on_verify_failed);
@@ -101,6 +121,8 @@ namespace Walky {
             var menu = new GLib.Menu();
             menu.append("Sync now", "win.sync");
             menu.append("Pause / resume", "win.pause");
+            mount_menu_section = new GLib.Menu();
+            menu.append_section(null, mount_menu_section);
             menu.append("Eject drive", "win.eject");
             menu.append("Set up a drive…", "win.setup");
             menu.append("Recover drive…", "win.recover");
@@ -126,7 +148,15 @@ namespace Walky {
             verify_action.activate.connect(run_verify);
             actions.add_action(verify_action);
 
-            var eject_action = new GLib.SimpleAction("eject", null);
+            var mount_action = new GLib.SimpleAction("mount", GLib.VariantType.STRING);
+            mount_action.activate.connect((param) => {
+                var target = param != null ? param.get_string() : "";
+                trigger_mount.begin(target);
+            });
+            actions.add_action(mount_action);
+
+            eject_action = new GLib.SimpleAction("eject", null);
+            eject_action.set_enabled(false);
             eject_action.activate.connect(() => api.eject());
             actions.add_action(eject_action);
 
@@ -228,8 +258,20 @@ namespace Walky {
             pause_button.clicked.connect(toggle_pause);
             box.append(pause_button);
 
-            var eject_button = new Gtk.Button.with_label("Eject");
+            mount_button = new Gtk.Button.with_label("Mount");
+            mount_button.tooltip_text = "Unlock and mount the connected removable drive";
+            mount_button.visible = false;
+            mount_button.clicked.connect(() => {
+                if (unmounted_drives.length > 0) {
+                    var u = unmounted_drives[0];
+                    trigger_mount.begin(u.device != "" ? u.device : u.uuid);
+                }
+            });
+            box.append(mount_button);
+
+            eject_button = new Gtk.Button.with_label("Eject");
             eject_button.tooltip_text = "Finish any active sync, safely unmount and power off the drive";
+            eject_button.sensitive = false;
             eject_button.clicked.connect(() => api.eject());
             box.append(eject_button);
 
@@ -372,6 +414,7 @@ namespace Walky {
 
             var device = string_value(status, "device");
             var root = string_value(status, "store_root");
+            has_attached_drive = root != "";
             if (root != "") {
                 var text = device != "" ? "%s · %s".printf(device, root) : root;
                 if (bool_value(status, "encryption_known")) {
@@ -379,7 +422,7 @@ namespace Walky {
                 }
                 device_row.subtitle = text;
             } else {
-                device_row.subtitle = "No drive";
+                update_unmounted_subtitle();
             }
 
             var repo_path = string_value(status, "repo_path");
@@ -399,6 +442,8 @@ namespace Walky {
             uint32 done = uint_value(status, "progress_done");
             uint32 total = uint_value(status, "progress_total");
             bool syncing = state == "syncing";
+            is_syncing = syncing;
+            update_mount_ui();
             change_folder_button.sensitive = !syncing;
             progress.visible = syncing || total > 0;
             progress.fraction = total > 0 ? (double) done / (double) total : 0.0;
@@ -498,6 +543,10 @@ namespace Walky {
         }
 
         private void on_unavailable (string message) {
+            has_attached_drive = false;
+            is_syncing = false;
+            unmounted_drives = {};
+            update_mount_ui();
             if (last_state == "offline") {
                 return;
             }
@@ -507,6 +556,115 @@ namespace Walky {
             banner.revealed = true;
             device_row.subtitle = "No drive";
             progress.visible = false;
+        }
+
+        private void on_unmounted_drives (GLib.Variant value) {
+            UnmountedDriveInfo[] list = {};
+            uint count = (uint) value.n_children();
+            for (uint i = 0; i < count; i++) {
+                var item = value.get_child_value(i);
+                var info = UnmountedDriveInfo();
+                info.device = item.get_child_value(0).get_string();
+                info.uuid = item.get_child_value(1).get_string();
+                info.label = item.get_child_value(2).get_string();
+                info.encrypted = item.get_child_value(3).get_boolean();
+                info.size = item.get_child_value(4).get_int64();
+                list += info;
+            }
+            unmounted_drives = list;
+            if (!has_attached_drive) {
+                update_unmounted_subtitle();
+            }
+            update_mount_ui();
+        }
+
+        private void update_unmounted_subtitle () {
+            if (unmounted_drives.length > 0) {
+                var u = unmounted_drives[0];
+                device_row.subtitle = u.encrypted
+                    ? "%s · LUKS (not mounted)".printf(u.label)
+                    : "%s · not mounted".printf(u.label);
+            } else {
+                device_row.subtitle = "No drive";
+            }
+        }
+
+        private void update_mount_ui () {
+            bool can_eject = has_attached_drive && !is_syncing;
+            eject_button.sensitive = can_eject;
+            eject_action.set_enabled(can_eject);
+
+            if (!has_attached_drive && unmounted_drives.length > 0) {
+                mount_button.label = "Mount " + unmounted_drives[0].label;
+                mount_button.visible = true;
+                mount_button.sensitive = !mount_in_progress;
+            } else {
+                mount_button.visible = false;
+            }
+
+            var sig = new GLib.StringBuilder();
+            if (has_attached_drive) {
+                sig.append("attached");
+            } else {
+                foreach (var u in unmounted_drives) {
+                    var target = u.device != "" ? u.device : u.uuid;
+                    sig.append(target);
+                    sig.append_c(':');
+                    sig.append(u.label);
+                    sig.append_c(';');
+                }
+            }
+            if (sig.str == last_mount_menu_sig) {
+                return;
+            }
+            last_mount_menu_sig = sig.str;
+            mount_menu_section.remove_all();
+            if (!has_attached_drive) {
+                foreach (var u in unmounted_drives) {
+                    var target = u.device != "" ? u.device : u.uuid;
+                    var item = new GLib.MenuItem("Mount " + u.label, null);
+                    item.set_action_and_target_value("win.mount", new GLib.Variant.string(target));
+                    mount_menu_section.append_item(item);
+                }
+            }
+        }
+
+        private async void trigger_mount (string target) {
+            if (mount_in_progress) {
+                return;
+            }
+            mount_in_progress = true;
+            update_mount_ui();
+            try {
+                yield VolumeMounter.mount_target(target, this);
+                mount_in_progress = false;
+                update_mount_ui();
+                api.refresh();
+            } catch (GLib.Error e) {
+                if (e is GLib.IOError.NOT_FOUND) {
+                    api.mount_drive(target);
+                    return;
+                }
+                mount_in_progress = false;
+                update_mount_ui();
+                if (!VolumeMounter.is_cancelled(e)) {
+                    show_toast("Mount failed: " + e.message);
+                }
+            }
+        }
+
+        private void on_mount_finished () {
+            mount_in_progress = false;
+            update_mount_ui();
+            api.refresh();
+        }
+
+        private void on_mount_failed (string message) {
+            mount_in_progress = false;
+            update_mount_ui();
+            if (!message.contains("mount cancelled")) {
+                show_toast("Mount failed: " + message);
+            }
         }
 
         private void send_notification (string heading, string body) {

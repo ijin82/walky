@@ -96,6 +96,63 @@ func TestMenuSeparator(t *testing.T) {
 	}
 }
 
+func TestMenuMountItemsAndEvents(t *testing.T) {
+	attached := false
+	var mountedTarget string
+	actions := Actions{
+		Snapshot: func() Snapshot {
+			if attached {
+				return Snapshot{State: "idle", Device: "ijin_c", Generation: 5}
+			}
+			return Snapshot{
+				State: "no_device",
+				Unmounted: []Mountable{
+					{Target: "/dev/sda1", Label: "ijin_c"},
+				},
+			}
+		},
+		Mount: func(target string) {
+			mountedTarget = target
+		},
+	}
+	m := newMenu(actions, actions.Snapshot, nil)
+
+	_, root, err := m.GetLayout(0, -1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mountItem := itemByID(t, root, idMountBase)
+	if got := label(mountItem); got != "Mount ijin_c" {
+		t.Fatalf("mount label = %q, want %q", got, "Mount ijin_c")
+	}
+	if !mountItem.Props["enabled"].Value().(bool) {
+		t.Fatal("mount item must be enabled")
+	}
+	if itemByID(t, root, idEject).Props["enabled"].Value().(bool) {
+		t.Fatal("eject must be disabled when no drive is attached")
+	}
+
+	if err := m.Event(idMountBase, "clicked", dbus.MakeVariant(""), 0); err != nil {
+		t.Fatal(err)
+	}
+	if mountedTarget != "/dev/sda1" {
+		t.Fatalf("mounted target = %q, want /dev/sda1", mountedTarget)
+	}
+
+	// Once attached, Mount disappears and Eject becomes enabled.
+	attached = true
+	_, root, _ = m.GetLayout(0, -1, nil)
+	for _, child := range root.Children {
+		item := child.Value().(layoutItem)
+		if item.ID >= idMountBase {
+			t.Fatalf("unexpected mount item while attached: %+v", item)
+		}
+	}
+	if !itemByID(t, root, idEject).Props["enabled"].Value().(bool) {
+		t.Fatal("eject must be enabled once drive is attached")
+	}
+}
+
 func TestIconNamePaused(t *testing.T) {
 	if got := iconName(Snapshot{State: "idle", Device: "WALKY"}); got != "walky-symbolic" {
 		t.Fatalf("idle icon = %q", got)

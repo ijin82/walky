@@ -49,6 +49,12 @@
       <arg type="a(sssxx)" direction="out" name="events"/>
     </method>
     <method name="Eject"/>
+    <method name="GetUnmountedDrives">
+      <arg type="a(sssbx)" direction="out" name="drives"/>
+    </method>
+    <method name="MountDrive">
+      <arg type="s" direction="in" name="target"/>
+    </method>
     <method name="Verify">
       <arg type="b" direction="in" name="full"/>
       <arg type="s" direction="out" name="summary"/>

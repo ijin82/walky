@@ -227,6 +227,20 @@ func (s *Service) Eject() *dbus.Error {
 	return nil
 }
 
+// GetUnmountedDrives lists removable LUKS containers and ext4 filesystems that
+// are connected to the machine but not currently mounted.
+func (s *Service) GetUnmountedDrives() ([]daemon.UnmountedDrive, *dbus.Error) {
+	return s.d.UnmountedDrives(), nil
+}
+
+// MountDrive unlocks (when encrypted) and mounts an unmounted removable drive.
+func (s *Service) MountDrive(target string) *dbus.Error {
+	if err := s.d.MountDrive(context.Background(), target); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	return nil
+}
+
 // Verify checks the current store.
 func (s *Service) Verify(full bool) (string, *dbus.Error) {
 	summary, err := s.d.Verify(full)

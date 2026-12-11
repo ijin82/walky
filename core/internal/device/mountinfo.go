@@ -148,7 +148,10 @@ func (w *Watcher) Scan() ([]Device, error) {
 			}
 			label := marker.Label
 			if label == "" {
-				label = filepath.Base(root)
+				label = filepath.Base(m.Point)
+				if label == "" || label == "." || label == string(filepath.Separator) {
+					label = filepath.Base(root)
+				}
 			}
 			out = append(out, Device{
 				MountPoint: m.Point,

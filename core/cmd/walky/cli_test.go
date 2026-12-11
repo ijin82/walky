@@ -116,6 +116,12 @@ func TestCLIUnknownCommand(t *testing.T) {
 	if err := run([]string{"trash", "--help"}); err != nil {
 		t.Fatalf("trash help: %v", err)
 	}
+	if err := run([]string{"mount", "--help"}); err != nil {
+		t.Fatalf("mount help: %v", err)
+	}
+	if err := run([]string{"mount", "one", "two"}); err == nil {
+		t.Fatal("mount with extra arguments accepted")
+	}
 }
 
 func TestCLIConfigRejectsBadValues(t *testing.T) {

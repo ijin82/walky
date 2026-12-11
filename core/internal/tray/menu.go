@@ -9,14 +9,15 @@ import (
 
 // Menu item identifiers.
 const (
-	idStatus = 1
-	idSync   = 2
-	idPause  = 3
-	idOpen   = 4
-	idVerify = 5
-	idEject  = 6
-	idSep    = 7
-	idQuit   = 8
+	idStatus    = 1
+	idSync      = 2
+	idPause     = 3
+	idOpen      = 4
+	idVerify    = 5
+	idEject     = 6
+	idSep       = 7
+	idQuit      = 8
+	idMountBase = 100
 )
 
 type layoutItem struct {
@@ -38,11 +39,12 @@ type menuEvent struct {
 }
 
 type menu struct {
-	mu       sync.Mutex
-	actions  Actions
-	snapshot func() Snapshot
-	revision uint32
-	emit     func(uint32)
+	mu           sync.Mutex
+	actions      Actions
+	snapshot     func() Snapshot
+	revision     uint32
+	emit         func(uint32)
+	mountTargets map[int32]string
 }
 
 func newMenu(actions Actions, snapshot func() Snapshot, emit func(uint32)) *menu {
@@ -86,10 +88,27 @@ func (m *menu) layout(parentID int32, depth int32) (layoutItem, bool) {
 		{ID: idSync, Props: actionProps("Sync now")},
 		{ID: idPause, Props: actionProps(pauseLabel)},
 		{ID: idOpen, Props: actionProps("Open Walky")},
-		{ID: idEject, Props: enabledProps("Eject drive", snap.Device != "" && snap.State != "syncing")},
-		{ID: idSep, Props: map[string]dbus.Variant{"type": dbus.MakeVariant("separator")}},
-		{ID: idQuit, Props: actionProps("Quit Walky")},
 	}
+	targets := make(map[int32]string)
+	if snap.Device == "" {
+		for i, u := range snap.Unmounted {
+			id := idMountBase + int32(i)
+			targets[id] = u.Target
+			items = append(items, layoutItem{
+				ID:    id,
+				Props: actionProps("Mount " + u.Label),
+			})
+		}
+	}
+	m.mu.Lock()
+	m.mountTargets = targets
+	m.mu.Unlock()
+
+	items = append(items,
+		layoutItem{ID: idEject, Props: enabledProps("Eject drive", snap.Device != "" && snap.State != "syncing")},
+		layoutItem{ID: idSep, Props: map[string]dbus.Variant{"type": dbus.MakeVariant("separator")}},
+		layoutItem{ID: idQuit, Props: actionProps("Quit Walky")},
+	)
 	children := make([]dbus.Variant, 0, len(items))
 	for _, item := range items {
 		children = append(children, dbus.MakeVariant(item))
@@ -191,6 +210,15 @@ func (m *menu) Event(id int32, eventID string, data dbus.Variant, timestamp uint
 	case idQuit:
 		if m.actions.Quit != nil {
 			m.actions.Quit()
+		}
+	default:
+		if id >= idMountBase && m.actions.Mount != nil {
+			m.mu.Lock()
+			target, ok := m.mountTargets[id]
+			m.mu.Unlock()
+			if ok {
+				m.actions.Mount(target)
+			}
 		}
 	}
 	m.bump()

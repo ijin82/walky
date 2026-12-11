@@ -12,6 +12,9 @@ namespace Walky {
 
         public signal void status_updated(GLib.Variant status);
         public signal void events_updated(GLib.Variant events);
+        public signal void unmounted_drives_updated(GLib.Variant drives);
+        public signal void mount_finished();
+        public signal void mount_failed(string message);
         public signal void unavailable(string message);
         public signal void settings_updated(GLib.Variant settings);
         public signal void settings_saved();
@@ -44,6 +47,7 @@ namespace Walky {
         public void refresh () {
             fetch_status.begin();
             fetch_events.begin();
+            fetch_unmounted.begin();
         }
 
         public signal void sync_finished();
@@ -59,6 +63,10 @@ namespace Walky {
 
         public void eject () {
             invoke.begin("Eject", null);
+        }
+
+        public void mount_drive (string target) {
+            mount_drive_async.begin(target);
         }
 
         public signal void verify_finished(string summary);
@@ -386,6 +394,34 @@ namespace Walky {
                 events_updated(reply.get_child_value(0));
             } catch (Error e) {
                 // The status handler reports daemon failures.
+            }
+        }
+
+        private async void fetch_unmounted () {
+            if (proxy == null) {
+                return;
+            }
+            try {
+                var reply = yield proxy.call("GetUnmountedDrives", null,
+                    GLib.DBusCallFlags.NONE, 2000, null);
+                unmounted_drives_updated(reply.get_child_value(0));
+            } catch (Error e) {
+                // Ignore if daemon is offline or older.
+            }
+        }
+
+        private async void mount_drive_async (string target) {
+            if (proxy == null) {
+                mount_failed("Walky daemon is not running");
+                return;
+            }
+            try {
+                yield proxy.call("MountDrive", new GLib.Variant("(s)", target),
+                    GLib.DBusCallFlags.NONE, 120000, null);
+                mount_finished();
+                refresh();
+            } catch (Error e) {
+                mount_failed(e.message);
             }
         }
 

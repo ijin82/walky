@@ -23,6 +23,7 @@ Commands:
   status                  print daemon/storage state
   daemon                  run the sync daemon in the foreground
   sync                    ask the running daemon to sync now
+  mount [device|label]    unlock and mount an attached removable drive
   eject                   flush, unmount and power off the drive
   init <mountpoint>       initialize a new storage in a mounted directory
   snapshot                commit the local folder as a new generation
@@ -64,6 +65,8 @@ func run(args []string) error {
 		return cmdDaemon(args[1:])
 	case "sync":
 		return cmdSync(args[1:])
+	case "mount":
+		return cmdMount(args[1:])
 	case "eject":
 		return cmdEject(args[1:])
 	case "init":
@@ -172,6 +175,14 @@ func printRemoteStatus(st map[string]any, asJSON bool) error {
 	}
 	if v, _ := st["device"].(string); v != "" {
 		fmt.Printf("device:     %s\n", v)
+	} else if unmounted, err := serviceUnmountedDrives(); err == nil && len(unmounted) > 0 {
+		for _, u := range unmounted {
+			kind := "unmounted"
+			if u.Encrypted {
+				kind = "LUKS, locked"
+			}
+			fmt.Printf("available:  %s (%s)\n", u.Label, kind)
+		}
 	}
 	if v, _ := st["store_root"].(string); v != "" {
 		fmt.Printf("store:      %s\n", v)

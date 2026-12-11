@@ -628,3 +628,84 @@ func TestPollTriggersAutoSync(t *testing.T) {
 	waitFor(t, "attach sync", func() bool { return runner.callCount() >= 1 })
 	waitFor(t, "poll sync", func() bool { return runner.callCount() >= 2 })
 }
+
+func TestKnownVolumesPersistedAndMountDriveAttaches(t *testing.T) {
+	knownPath := filepath.Join(t.TempDir(), "known_volumes.json")
+	dev := testDevice(t)
+	dev.Label = "ijin_c"
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	d1 := New(Config{
+		RepoPath:         t.TempDir(),
+		RepoID:           dev.Marker.RepoID,
+		KnownVolumesPath: knownPath,
+		NoTray:           true,
+	}, log)
+	d1.learnLabels = func(_ context.Context, mountPoint, fallback string) (map[string]string, error) {
+		if mountPoint != dev.MountPoint || fallback != "ijin_c" {
+			t.Fatalf("learnLabels(%q, %q)", mountPoint, fallback)
+		}
+		return map[string]string{"luks-uuid-1": "ijin_c"}, nil
+	}
+	d1.learnDeviceLabels(context.Background(), dev)
+
+	// A fresh daemon loads known_volumes.json, surfaces the locked LUKS volume
+	// under its inner label, mounts it on request, and attaches immediately.
+	d2 := New(Config{
+		RepoPath:         t.TempDir(),
+		RepoID:           dev.Marker.RepoID,
+		KnownVolumesPath: knownPath,
+		AutoSync:         false,
+		NoTray:           true,
+	}, log)
+	d2.checkFS = func(string) error { return nil }
+	d2.learnLabels = nil
+
+	mounted := false
+	d2.listUnmounted = func(_ context.Context, known map[string]string) ([]device.UnmountedVolume, error) {
+		if mounted {
+			return nil, nil
+		}
+		label := known["luks-uuid-1"]
+		if label == "" {
+			label = "63 GB Encrypted"
+		}
+		return []device.UnmountedVolume{{
+			Device: "/dev/sda1", UUID: "luks-uuid-1", Label: label, Encrypted: true, Size: 63_000_000_000,
+		}}, nil
+	}
+	d2.mountVolume = func(_ context.Context, target string, known map[string]string) (string, error) {
+		if target != "/dev/sda1" {
+			t.Fatalf("mount target = %q, want /dev/sda1", target)
+		}
+		if known["luks-uuid-1"] != "ijin_c" {
+			t.Fatalf("known map = %+v", known)
+		}
+		mounted = true
+		return "ijin_c", nil
+	}
+	d2.scanStores = func() ([]device.Device, error) {
+		if !mounted {
+			return nil, nil
+		}
+		return []device.Device{dev}, nil
+	}
+
+	unmounted := d2.UnmountedDrives()
+	if len(unmounted) != 1 || unmounted[0].Label != "ijin_c" || !unmounted[0].Encrypted {
+		t.Fatalf("UnmountedDrives = %+v", unmounted)
+	}
+
+	if err := d2.MountDrive(context.Background(), "/dev/sda1"); err != nil {
+		t.Fatalf("MountDrive: %v", err)
+	}
+	if st := d2.Status(); st.State != StateIdle || st.Device != "ijin_c" {
+		t.Fatalf("status after MountDrive = %+v", st)
+	}
+	if got := d2.UnmountedDrives(); len(got) != 0 {
+		t.Fatalf("UnmountedDrives while attached = %+v", got)
+	}
+	if err := d2.MountDrive(context.Background(), "/dev/sda1"); err == nil {
+		t.Fatal("expected error when mounting while a drive is already attached")
+	}
+}

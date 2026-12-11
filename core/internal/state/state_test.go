@@ -36,6 +36,11 @@ func TestStatePathsAndLocalTrash(t *testing.T) {
 		t.Fatalf("BasePath = %q, %v", base, err)
 	}
 
+	known, err := KnownVolumesPath()
+	if err != nil || !strings.HasSuffix(known, "known_volumes.json") {
+		t.Fatalf("KnownVolumesPath = %q, %v", known, err)
+	}
+
 	// Empty trash returns zero stats without error.
 	st, err := LocalTrashStats()
 	if err != nil || st.Files != 0 || st.Bytes != 0 {

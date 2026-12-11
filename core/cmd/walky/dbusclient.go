@@ -9,6 +9,7 @@ import (
 	"github.com/godbus/dbus/v5"
 
 	"walky/internal/api"
+	"walky/internal/daemon"
 )
 
 // errServiceUnavailable reports that the daemon is not reachable over D-Bus.
@@ -87,4 +88,21 @@ func serviceSync(wait bool) error {
 func serviceEject() error {
 	_, err := serviceCall(30*time.Second, "Eject")
 	return err
+}
+
+func serviceMount(target string) error {
+	_, err := serviceCall(2*time.Minute, "MountDrive", target)
+	return err
+}
+
+func serviceUnmountedDrives() ([]daemon.UnmountedDrive, error) {
+	body, err := serviceCall(3*time.Second, "GetUnmountedDrives")
+	if err != nil || len(body) == 0 {
+		return nil, err
+	}
+	var drives []daemon.UnmountedDrive
+	if err := dbus.Store(body, &drives); err != nil {
+		return nil, err
+	}
+	return drives, nil
 }

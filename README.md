@@ -218,11 +218,16 @@ a second drive) if the history matters, and test restoring that copy.
 make run-ui          # or ~/.local/bin/walky-ui
 ```
 
-The window shows daemon state, device (with LUKS encryption status), local sync
+The window shows daemon state, device (with LUKS encryption status, or an
+unmounted/locked candidate drive when already plugged in at boot), local sync
 folder (with a confirmed **Change…** button), generation (with **History…** to
 browse past snapshots and restore individual files), last sync, free space, live
-progress and the last five distinct files (persisted across restarts), with
-buttons for sync, pause and eject. It polls the daemon over D-Bus once per
+progress and up to 50 recent distinct files (persisted across restarts), with
+buttons and menu actions for sync, pause, **Mount `<label>`** (when an
+unmounted removable LUKS or ext4 drive is detected) and eject. Unlocking a
+locked LUKS drive uses GIO and `Gtk.MountOperation`, triggering the desktop's
+native passphrase prompt and keyring storage identically to Nautilus without
+Walky ever touching the passphrase. It polls the daemon over D-Bus once per
 second and never writes to the store itself.
 
 The same window has **Set up a drive…**: it lists mounted removable ext4
@@ -248,7 +253,9 @@ symbolic icons (`walky-symbolic` when connected, `walky-paused-symbolic` when
 paused, `walky-offline-symbolic` when no drive is attached) so GNOME recolors
 them for light and dark panels. It needs the “AppIndicator and
 KStatusNotifierItem Support” GNOME extension (already present here). The menu
-offers Sync now, Pause/Resume, Open Walky, Eject drive and Quit. The Background
+offers Sync now, Pause/Resume, Open Walky, **Mount `<label>`** (when a
+cold-plugged or unmounted removable LUKS/ext4 drive is present), Eject drive and
+Quit. The Background
 portal is no longer used.
 
 If the daemon is not running, the UI asks the user systemd manager to start
@@ -288,6 +295,7 @@ idle; `--dry-run` only reports.
 ./bin/walky daemon            # foreground; polls the mount table
 ./bin/walky status            # asks the running daemon over D-Bus
 ./bin/walky sync --wait       # force a sync now
+./bin/walky mount             # unlock (via desktop prompt) and mount a drive
 ./bin/walky eject             # flush, unmount and power off the drive
 ```
 

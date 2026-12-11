@@ -154,15 +154,21 @@ LUKS passphrase.
 
 ## Drive lifecycle and daemon
 
-### MT-15 Plug detection and automount
+### MT-15 Plug detection, cold-plug LUKS mount and automount
 
 1. Label the filesystem `WALKY` (or set `[device] label` to its label) and
    unmount it.
 2. Plug it in with the daemon running; let the desktop mount it, then repeat
    with `auto_mount = true` while nothing mounts it.
+3. Boot (or lock/unmount without powering off) with a LUKS Walky USB drive
+   already inserted so the OS does not prompt for the passphrase automatically.
+   Open the tray menu or Walky window and click **Mount `<label>`**.
 
 Expected: `walky status` shows the device within seconds, the journal logs the
-attach, and no root terminal is needed (a polkit prompt is acceptable).
+attach, and no root terminal is needed (a polkit prompt is acceptable). For the
+cold-plugged LUKS drive, **Mount `<label>`** opens the standard GNOME Shell
+passphrase dialog (or unlocks via GNOME Keyring if saved), mounts the drive and
+starts synchronization automatically.
 
 ### MT-16 Autosync on attach
 

@@ -86,30 +86,31 @@ type Emitter interface {
 
 // Config is the daemon's static configuration.
 type Config struct {
-	RepoPath      string
-	RepoID        string
-	Excludes      []string
-	MaxFileSize   int64
-	Workers       int
-	IndexPath     string
-	Machine       string
-	AutoSync      bool
-	StoreOverride string
-	Interval      time.Duration
-	Mode          string
-	Conflict      string
-	BasePath      string
-	TrashDir      string
-	EventsPath    string
-	ConfigPath    string
-	Retention     RetentionSettings
-	AutoMount     bool
-	DeviceLabel   string
-	AutoGC        bool
-	GCInterval    time.Duration
-	PollInterval  time.Duration
-	NotifyOnSync  bool
-	NoTray        bool
+	RepoPath         string
+	RepoID           string
+	Excludes         []string
+	MaxFileSize      int64
+	Workers          int
+	IndexPath        string
+	Machine          string
+	AutoSync         bool
+	StoreOverride    string
+	Interval         time.Duration
+	Mode             string
+	Conflict         string
+	BasePath         string
+	TrashDir         string
+	EventsPath       string
+	KnownVolumesPath string
+	ConfigPath       string
+	Retention        RetentionSettings
+	AutoMount        bool
+	DeviceLabel      string
+	AutoGC           bool
+	GCInterval       time.Duration
+	PollInterval     time.Duration
+	NotifyOnSync     bool
+	NoTray           bool
 }
 
 // RetentionSettings mirrors the [retention] section for the UI.
@@ -155,6 +156,16 @@ type SnapshotFile struct {
 	Mtime int64
 }
 
+// UnmountedDrive describes a removable LUKS container or ext4 filesystem that
+// is connected to the machine but not mounted yet.
+type UnmountedDrive struct {
+	Device    string
+	UUID      string
+	Label     string
+	Encrypted bool
+	Size      int64
+}
+
 // Status is a snapshot of daemon state.
 type Status struct {
 	State           string
@@ -192,32 +203,38 @@ type Daemon struct {
 	ejector Ejector
 	log     *slog.Logger
 
-	sleepWatch   func(context.Context) (<-chan bool, error)
-	checkFS      func(string) error
-	mounter      Mounter
-	mounting     bool
-	mounts       func() ([]device.Mount, error)
-	mountFilter  func(string) bool
-	scanStores   func() ([]device.Device, error)
-	gcRunning    bool
-	trayItem     *tray.Tray
-	shutdown     context.CancelFunc
-	recoveryRepo string
+	sleepWatch    func(context.Context) (<-chan bool, error)
+	checkFS       func(string) error
+	mounter       Mounter
+	mounting      bool
+	mounts        func() ([]device.Mount, error)
+	mountFilter   func(string) bool
+	scanStores    func() ([]device.Device, error)
+	listUnmounted func(context.Context, map[string]string) ([]device.UnmountedVolume, error)
+	mountVolume   func(context.Context, string, map[string]string) (string, error)
+	learnLabels   func(context.Context, string, string) (map[string]string, error)
+	gcRunning     bool
+	trayItem      *tray.Tray
+	shutdown      context.CancelFunc
+	recoveryRepo  string
 
-	mu       sync.Mutex
-	emitter  Emitter
-	state    string
-	dev      *device.Device
-	lastSync time.Time
-	gen      int64
-	events   []Event
-	paused   bool
-	syncing  bool
-	cancel   context.CancelFunc
-	done     chan struct{}
-	lastErr  string
-	progress engine.Progress
-	settings Settings
+	mu              sync.Mutex
+	emitter         Emitter
+	state           string
+	dev             *device.Device
+	unmounted       []device.UnmountedVolume
+	unmountedLoaded bool
+	knownVolumes    map[string]string
+	lastSync        time.Time
+	gen             int64
+	events          []Event
+	paused          bool
+	syncing         bool
+	cancel          context.CancelFunc
+	done            chan struct{}
+	lastErr         string
+	progress        engine.Progress
+	settings        Settings
 }
 
 // New creates a daemon with production dependencies.
@@ -235,17 +252,21 @@ func New(cfg Config, log *slog.Logger) *Daemon {
 		cfg.GCInterval = 24 * time.Hour
 	}
 	d := &Daemon{
-		cfg:        cfg,
-		watcher:    device.NewWatcher(cfg.Interval),
-		runner:     runnerFunc(engine.Sync),
-		ejector:    ejectorFunc(device.Eject),
-		log:        log,
-		sleepWatch: device.WatchSleep,
-		checkFS:    store.CheckFilesystem,
-		mounter:    mounterFunc(device.MountLabeled),
-		mounts:     func() ([]device.Mount, error) { return device.ReadMounts("/proc/self/mountinfo") },
-		scanStores: func() ([]device.Device, error) { return device.NewWatcher(0).Scan() },
-		state:      StateNoDevice,
+		cfg:           cfg,
+		watcher:       device.NewWatcher(cfg.Interval),
+		runner:        runnerFunc(engine.Sync),
+		ejector:       ejectorFunc(device.Eject),
+		log:           log,
+		sleepWatch:    device.WatchSleep,
+		checkFS:       store.CheckFilesystem,
+		mounter:       mounterFunc(device.MountLabeled),
+		mounts:        func() ([]device.Mount, error) { return device.ReadMounts("/proc/self/mountinfo") },
+		scanStores:    func() ([]device.Device, error) { return device.NewWatcher(0).Scan() },
+		listUnmounted: device.ListUnmountedVolumes,
+		mountVolume:   device.MountVolume,
+		learnLabels:   device.LearnMountedLabels,
+		knownVolumes:  make(map[string]string),
+		state:         StateNoDevice,
 		settings: Settings{
 			Excludes:     append([]string(nil), cfg.Excludes...),
 			Retention:    cfg.Retention,
@@ -255,6 +276,7 @@ func New(cfg Config, log *slog.Logger) *Daemon {
 		},
 	}
 	d.loadEvents()
+	d.loadKnownVolumes()
 	return d
 }
 
@@ -481,6 +503,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 
 	go d.automountLoop(ctx)
+	go d.unmountedLoop(ctx)
 	go d.gcLoop(ctx)
 
 	events := make(chan device.Event, 8)
@@ -546,9 +569,23 @@ func (d *Daemon) startTray(ctx context.Context) {
 	t, err := tray.New(tray.Actions{
 		Snapshot: func() tray.Snapshot {
 			st := d.Status()
+			var mountables []tray.Mountable
+			if st.Device == "" {
+				for _, u := range d.UnmountedDrives() {
+					target := u.Device
+					if target == "" {
+						target = u.UUID
+					}
+					mountables = append(mountables, tray.Mountable{
+						Target: target,
+						Label:  u.Label,
+					})
+				}
+			}
 			return tray.Snapshot{
 				State: st.State, Device: st.Device,
 				Generation: st.Generation, Paused: st.Paused,
+				Unmounted: mountables,
 			}
 		},
 		SyncNow: func() { _ = d.SyncNow(false) },
@@ -558,6 +595,15 @@ func (d *Daemon) startTray(ctx context.Context) {
 			return !st.Paused
 		},
 		OpenUI: tray.OpenUI,
+		Mount: func(target string) {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				if err := d.MountDrive(ctx, target); err != nil {
+					d.log.Warn("tray mount failed", "target", target, "err", err)
+				}
+			}()
+		},
 		Eject: func() {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -764,12 +810,14 @@ func (d *Daemon) attach(dev device.Device) {
 	}
 	if d.cfg.RepoID != "" && dev.Marker.RepoID != d.cfg.RepoID {
 		d.dev = &dev
+		d.unmounted = nil
 		d.lastErr = ""
 		d.state = StateNeedsRecovery
 		if d.recoveryRepo == "" {
 			d.recoveryRepo = d.cfg.RepoPath
 		}
 		d.mu.Unlock()
+		go d.rememberDeviceLabels(dev)
 		d.log.Warn("drive belongs to a different store; recovery required",
 			"expected", d.cfg.RepoID, "actual", dev.Marker.RepoID, "root", dev.StoreRoot)
 		d.recordEvent(Event{Path: dev.StoreRoot, Op: "recovery", Result: "required", Time: time.Now().Unix()})
@@ -777,6 +825,7 @@ func (d *Daemon) attach(dev device.Device) {
 		return
 	}
 	d.dev = &dev
+	d.unmounted = nil
 	d.lastErr = ""
 	if d.paused {
 		d.state = StatePaused
@@ -786,6 +835,7 @@ func (d *Daemon) attach(dev device.Device) {
 	auto := d.cfg.AutoSync && !d.paused
 	d.mu.Unlock()
 
+	go d.rememberDeviceLabels(dev)
 	d.log.Info("drive attached", "root", dev.StoreRoot, "label", dev.Label)
 	d.recordEvent(Event{Path: dev.StoreRoot, Op: "attach", Result: "ok", Time: time.Now().Unix()})
 	d.emitState()
@@ -804,6 +854,7 @@ func (d *Daemon) detach(dev device.Device) {
 	}
 	cancel := d.cancel
 	d.dev = nil
+	d.unmountedLoaded = false
 	if cancel != nil {
 		cancel()
 	}
@@ -1489,6 +1540,229 @@ func (d *Daemon) Eject(ctx context.Context) error {
 	}
 	d.detach(*dev)
 	return nil
+}
+
+func (d *Daemon) unmountedLoop(ctx context.Context) {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	d.refreshUnmounted(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			d.refreshUnmounted(ctx)
+		}
+	}
+}
+
+func (d *Daemon) refreshUnmounted(ctx context.Context) {
+	d.mu.Lock()
+	hasDev := d.dev != nil
+	override := d.cfg.StoreOverride != ""
+	lister := d.listUnmounted
+	known := d.copyKnownVolumesLocked()
+	d.mu.Unlock()
+
+	if hasDev || override || lister == nil {
+		d.mu.Lock()
+		d.unmounted = nil
+		d.unmountedLoaded = true
+		d.mu.Unlock()
+		return
+	}
+
+	queryCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	vols, err := lister(queryCtx, known)
+	if err != nil {
+		d.log.Debug("list unmounted volumes failed", "err", err)
+		d.mu.Lock()
+		d.unmountedLoaded = true
+		d.mu.Unlock()
+		return
+	}
+	d.mu.Lock()
+	if d.dev != nil {
+		d.unmounted = nil
+	} else {
+		d.unmounted = vols
+	}
+	d.unmountedLoaded = true
+	d.mu.Unlock()
+}
+
+// UnmountedDrives returns removable LUKS containers and unmounted ext4
+// filesystems when no Walky store is currently attached.
+func (d *Daemon) UnmountedDrives() []UnmountedDrive {
+	d.mu.Lock()
+	hasDev := d.dev != nil
+	loaded := d.unmountedLoaded
+	d.mu.Unlock()
+	if hasDev {
+		return nil
+	}
+	if !loaded {
+		d.refreshUnmounted(context.Background())
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.dev != nil || len(d.unmounted) == 0 {
+		return nil
+	}
+	out := make([]UnmountedDrive, 0, len(d.unmounted))
+	for _, u := range d.unmounted {
+		out = append(out, UnmountedDrive{
+			Device:    u.Device,
+			UUID:      u.UUID,
+			Label:     u.Label,
+			Encrypted: u.Encrypted,
+			Size:      u.Size,
+		})
+	}
+	return out
+}
+
+// MountDrive unlocks (when encrypted) and mounts an unmounted removable volume,
+// then scans immediately so an attached Walky store is picked up without
+// waiting for the next mountinfo poll tick.
+func (d *Daemon) MountDrive(ctx context.Context, target string) error {
+	d.mu.Lock()
+	hasDev := d.dev != nil
+	mounter := d.mountVolume
+	known := d.copyKnownVolumesLocked()
+	d.mu.Unlock()
+	if hasDev {
+		return errors.New("a Walky drive is already attached")
+	}
+	if mounter == nil {
+		return errors.New("volume mounting is not configured")
+	}
+	label, err := mounter(ctx, target, known)
+	if err != nil {
+		return err
+	}
+	d.log.Info("drive mounted", "label", label, "target", target)
+	d.scanAndAttach()
+	d.refreshUnmounted(ctx)
+	return nil
+}
+
+func (d *Daemon) scanAndAttach() {
+	if d.scanStores == nil {
+		return
+	}
+	stores, err := d.scanStores()
+	if err != nil || len(stores) == 0 {
+		return
+	}
+	d.mu.Lock()
+	if d.dev != nil {
+		d.mu.Unlock()
+		return
+	}
+	repoID := d.cfg.RepoID
+	d.mu.Unlock()
+
+	for _, dev := range stores {
+		if repoID != "" && dev.Marker.RepoID == repoID {
+			d.attach(dev)
+			return
+		}
+	}
+	d.attach(stores[0])
+}
+
+func (d *Daemon) copyKnownVolumesLocked() map[string]string {
+	if len(d.knownVolumes) == 0 {
+		return nil
+	}
+	cp := make(map[string]string, len(d.knownVolumes))
+	for k, v := range d.knownVolumes {
+		cp[k] = v
+	}
+	return cp
+}
+
+func (d *Daemon) rememberDeviceLabels(dev device.Device) {
+	if d.learnLabels == nil {
+		return
+	}
+	if d.cfg.KnownVolumesPath == "" && d.cfg.StoreOverride != "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	d.learnDeviceLabels(ctx, dev)
+}
+
+func (d *Daemon) learnDeviceLabels(ctx context.Context, dev device.Device) {
+	if d.learnLabels == nil {
+		return
+	}
+	learned, err := d.learnLabels(ctx, dev.MountPoint, dev.Label)
+	if err != nil || len(learned) == 0 {
+		return
+	}
+	d.mu.Lock()
+	if d.knownVolumes == nil {
+		d.knownVolumes = make(map[string]string)
+	}
+	changed := false
+	for uuid, label := range learned {
+		if uuid == "" || label == "" {
+			continue
+		}
+		if d.knownVolumes[uuid] != label {
+			d.knownVolumes[uuid] = label
+			changed = true
+		}
+	}
+	path := d.cfg.KnownVolumesPath
+	snapshot := d.copyKnownVolumesLocked()
+	d.mu.Unlock()
+
+	if changed && path != "" {
+		d.saveKnownVolumes(path, snapshot)
+	}
+}
+
+func (d *Daemon) loadKnownVolumes() {
+	if d.cfg.KnownVolumesPath == "" {
+		return
+	}
+	data, err := os.ReadFile(d.cfg.KnownVolumesPath)
+	if err != nil {
+		return
+	}
+	var m map[string]string
+	if err := json.Unmarshal(data, &m); err != nil {
+		d.log.Warn("ignore unreadable known volumes cache", "path", d.cfg.KnownVolumesPath, "err", err)
+		return
+	}
+	if m != nil {
+		d.knownVolumes = m
+	}
+}
+
+func (d *Daemon) saveKnownVolumes(path string, volumes map[string]string) {
+	if err := state.EnsureDir(filepath.Dir(path)); err != nil {
+		d.log.Warn("create state dir for known volumes failed", "err", err)
+		return
+	}
+	data, err := json.Marshal(volumes)
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+		d.log.Warn("write known volumes cache failed", "err", err)
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		d.log.Warn("rename known volumes cache failed", "err", err)
+	}
 }
 
 // Verify checks the current store and returns a human-readable summary.

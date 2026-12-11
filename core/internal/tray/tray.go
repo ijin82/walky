@@ -24,12 +24,33 @@ const (
 	watcherPath = dbus.ObjectPath("/StatusNotifierWatcher")
 )
 
+// Mountable is an unmounted removable drive offered in the tray menu.
+type Mountable struct {
+	Target string
+	Label  string
+}
+
 // Snapshot is the state shown in the tray.
 type Snapshot struct {
 	State      string
 	Device     string
 	Generation int64
 	Paused     bool
+	Unmounted  []Mountable
+}
+
+func (s Snapshot) equal(other Snapshot) bool {
+	if s.State != other.State || s.Device != other.Device ||
+		s.Generation != other.Generation || s.Paused != other.Paused ||
+		len(s.Unmounted) != len(other.Unmounted) {
+		return false
+	}
+	for i := range s.Unmounted {
+		if s.Unmounted[i] != other.Unmounted[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // Actions are invoked from the tray menu.
@@ -39,6 +60,7 @@ type Actions struct {
 	TogglePause func() bool
 	OpenUI      func() error
 	Verify      func()
+	Mount       func(target string)
 	Eject       func()
 	Quit        func()
 }
@@ -203,8 +225,14 @@ func (t *Tray) Run(ctx context.Context) {
 func (t *Tray) refresh() {
 	snap := t.actions.Snapshot()
 	t.mu.Lock()
-	changed := snap != t.last
-	t.last = snap
+	changed := !snap.equal(t.last)
+	t.last = Snapshot{
+		State:      snap.State,
+		Device:     snap.Device,
+		Generation: snap.Generation,
+		Paused:     snap.Paused,
+		Unmounted:  append([]Mountable(nil), snap.Unmounted...),
+	}
 	t.mu.Unlock()
 	if !changed {
 		return
@@ -214,6 +242,8 @@ func (t *Tray) refresh() {
 	subtitle := "No drive"
 	if snap.Device != "" {
 		subtitle = fmt.Sprintf("%s · generation %d", snap.Device, snap.Generation)
+	} else if len(snap.Unmounted) > 0 {
+		subtitle = fmt.Sprintf("%s · not mounted", snap.Unmounted[0].Label)
 	}
 	if t.props != nil {
 		t.props.SetMust(sniIface, "IconName", icon)

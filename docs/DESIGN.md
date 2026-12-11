@@ -402,7 +402,13 @@ device.
 - udisks2 is still used for `Filesystem.Unmount` and `Drive.PowerOff` on eject.
 - If a filesystem labelled `WALKY` exists but is not mounted, the daemon asks
   udisks2 to mount it (`auto_mount`, checked every 5 s, option `noatime`).
-  LUKS unlocking is left to the desktop; Walky only waits for the ext4 mount.
+  Background automount never prompts for LUKS passphrases. When a removable LUKS
+  container or ext4 volume is plugged in but not mounted (for example cold-plugged
+  at boot, when GNOME does not auto-prompt), the daemon detects it via udisks2
+  (caching UUID-to-label mappings from previous attaches so locked LUKS drives
+  retain their inner filesystem label) and exposes **Mount `<label>`** in the
+  tray menu, window and `walky mount`, delegating interactive unlocking to GIO
+  and `Gtk.MountOperation` (identical to Nautilus).
 - Pros: no root, works inside the session, can show UI, can unmount cleanly.
 - Con: does not work without a login (for headless, see §5.2).
 

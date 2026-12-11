@@ -58,6 +58,10 @@ func cmdDaemon(args []string) error {
 	if err != nil {
 		return err
 	}
+	knownVolumesPath, err := state.KnownVolumesPath()
+	if err != nil {
+		return err
+	}
 	machine, err := machineid.Get()
 	if err != nil {
 		return err
@@ -67,29 +71,30 @@ func cmdDaemon(args []string) error {
 	defer stop()
 
 	d := daemon.New(daemon.Config{
-		RepoPath:      repo,
-		RepoID:        cfg.Repo.RepoID,
-		Excludes:      cfg.Exclude.Patterns,
-		MaxFileSize:   maxSize,
-		Workers:       cfg.Sync.Workers,
-		IndexPath:     idxPath,
-		Machine:       machine,
-		AutoSync:      cfg.Device.AutoSync,
-		AutoMount:     cfg.Device.AutoMount,
-		DeviceLabel:   cfg.Device.Label,
-		AutoGC:        cfg.Maintenance.AutoGC,
-		GCInterval:    time.Duration(cfg.Maintenance.GCIntervalHours) * time.Hour,
-		PollInterval:  time.Duration(cfg.Sync.PollSeconds) * time.Second,
-		NotifyOnSync:  cfg.Sync.NotifyOnSync,
-		NoTray:        *noTray,
-		StoreOverride: *deviceRoot,
-		Interval:      *interval,
-		Mode:          string(cfg.Sync.Mode),
-		Conflict:      string(cfg.Sync.Conflict),
-		BasePath:      basePath,
-		TrashDir:      trashDir,
-		EventsPath:    eventsPath,
-		ConfigPath:    cfg.Path,
+		RepoPath:         repo,
+		RepoID:           cfg.Repo.RepoID,
+		Excludes:         cfg.Exclude.Patterns,
+		MaxFileSize:      maxSize,
+		Workers:          cfg.Sync.Workers,
+		IndexPath:        idxPath,
+		Machine:          machine,
+		AutoSync:         cfg.Device.AutoSync,
+		AutoMount:        cfg.Device.AutoMount,
+		DeviceLabel:      cfg.Device.Label,
+		AutoGC:           cfg.Maintenance.AutoGC,
+		GCInterval:       time.Duration(cfg.Maintenance.GCIntervalHours) * time.Hour,
+		PollInterval:     time.Duration(cfg.Sync.PollSeconds) * time.Second,
+		NotifyOnSync:     cfg.Sync.NotifyOnSync,
+		NoTray:           *noTray,
+		StoreOverride:    *deviceRoot,
+		Interval:         *interval,
+		Mode:             string(cfg.Sync.Mode),
+		Conflict:         string(cfg.Sync.Conflict),
+		BasePath:         basePath,
+		TrashDir:         trashDir,
+		EventsPath:       eventsPath,
+		KnownVolumesPath: knownVolumesPath,
+		ConfigPath:       cfg.Path,
 		Retention: daemon.RetentionSettings{
 			Daily: cfg.Retention.Daily, Weekly: cfg.Retention.Weekly,
 			Monthly: cfg.Retention.Monthly, TrashDays: cfg.Retention.TrashDays,
@@ -201,6 +206,32 @@ func directSync(cfgPath, storePath, repoPath string) error {
 	fmt.Printf("generation %d: %d entries, pushed %d objects (%s), pulled %d, deleted %d, conflicts %d\n",
 		res.Gen, res.Entries, res.Objects, humanBytes(res.UploadBytes),
 		res.Pulled, res.Deleted, res.Conflicts)
+	return nil
+}
+
+func cmdMount(args []string) error {
+	fs := flag.NewFlagSet("mount", flag.ContinueOnError)
+	cfgPath, verbose := commonFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	_ = cfgPath
+	setupLog(*verbose)
+
+	var target string
+	if fs.NArg() > 1 {
+		return errors.New("usage: walky mount [device|label]")
+	}
+	if fs.NArg() == 1 {
+		target = fs.Arg(0)
+	}
+	if err := serviceMount(target); err != nil {
+		return err
+	}
+	fmt.Println("drive mounted")
 	return nil
 }
 

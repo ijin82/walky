@@ -81,8 +81,12 @@ hardware/session checks remain.
 
 - [x] Mount a Walky drive through udisks2 when the desktop did not automount it
       (labelled `WALKY`, `noatime`, polkit-aware, retried every 5 s).
-- [ ] Do not attempt LUKS unlocking from Walky: the desktop handles the
-      passphrase; Walky only waits for the ext4 mount to appear.
+- [x] Detect unmounted removable LUKS containers and ext4 filesystems (e.g. a
+      LUKS drive already plugged in at boot when the desktop does not prompt for
+      its passphrase), remember inner filesystem labels by UUID across boots, and
+      expose **Mount `<label>`** in the tray menu, main window and `walky mount`
+      via GIO + `Gtk.MountOperation` (reusing GNOME Shell's prompt and keyring
+      without Walky handling passphrases).
 - [ ] Real-hardware checks MT-10…MT-14 (plug/unplug, eject, suspend, daemon
       restart).
 
