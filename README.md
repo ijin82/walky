@@ -16,6 +16,7 @@ Architecture — [docs/DESIGN.md](docs/DESIGN.md), status and plan —
 [PLAN.md](PLAN.md).
 
 <img alt="Screenshot From 2026-12-20 18-36-13" src="https://github.com/user-attachments/assets/47ef1624-f43d-4a34-a56d-fccf04aad0b1" />
+<img alt="Screenshot From 2026-12-20 18-41-40" src="https://github.com/user-attachments/assets/6d63c81e-3160-4f09-8b15-d0db0f8a722c" />
 
 ## Structure
 
