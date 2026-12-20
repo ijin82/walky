@@ -1,6 +1,6 @@
 # Walky — an offline "cloud" on a USB drive
 
-![Aster](data/walky.svg)
+![Walky](data/walky.svg)
 
 Two-way synchronization of a folder with a USB flash drive that acts as the
 remote server of Dropbox/Yandex Disk: version history, deduplication, conflict
@@ -14,6 +14,8 @@ atomic commits, packs, drive detection, conflict handling and a desktop UI.
 Settings and a tray indicator are in place; distribution packaging is deferred.
 Architecture — [docs/DESIGN.md](docs/DESIGN.md), status and plan —
 [PLAN.md](PLAN.md).
+
+<img alt="Screenshot From 2026-12-20 18-36-13" src="https://github.com/user-attachments/assets/47ef1624-f43d-4a34-a56d-fccf04aad0b1" />
 
 ## Structure
 
